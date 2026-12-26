@@ -6,83 +6,9 @@ let upload, session, openedPath, timer;
 const esc = s => String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const el = id => document.getElementById(id);
 function message(s) { notice.textContent=s; clearTimeout(timer); timer=setTimeout(()=>notice.textContent="",5000); }
-let worker, sequence=0;
-const pending=new Map();
-function runtimeWorker() {
-  if (!worker) {
-    worker=new Worker("./worker.js");
-    worker.onmessage=({data})=>{
-      if (data.status) {message(data.status); return;}
-      const request=pending.get(data.id);
-      if (!request) return;
-      pending.delete(data.id);
-      data.error?request.reject(Error(data.error)):request.resolve(data.result);
-    };
-    worker.onerror=event=>{
-      for (const request of pending.values()) request.reject(Error(event.message||"Scientific Runtime Failed."));
-      pending.clear(); worker.terminate(); worker=null;
-    };
-  }
-  return worker;
-}
-function readLocal(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-}
-function localWrite(key,value) { localStorage.setItem(key,JSON.stringify(value)); }
-function pythonCall(path,body) {
-  return new Promise((resolve,reject)=>{
-    const id=++sequence;
-    pending.set(id,{resolve,reject});
-    runtimeWorker().postMessage({id,path,body});
-  });
-}
-async function api(path,body) {
-  if (path==="state") {
-    const fits=readLocal("zscan-fits",[]);
-    return {recent:fits.map(f=>f.path),profiles:readLocal("zscan-profiles",{})};
-  }
-  if (path==="profiles") {localWrite("zscan-profiles",body); return {ok:true};}
-  if (path==="open") {
-    const fit=readLocal("zscan-fits",[]).find(f=>f.path===body.path);
-    if (!fit) throw Error("Saved Fit Not Found.");
-    return pythonCall("preview",{session:fit.session,values:fit.session.web_values})
-      .then(r=>({...r,session:fit.session}));
-  }
-  if (path==="save") return saveLocalFit(body.session,body.values);
-  return pythonCall(path,body);
-}
-function downloadLinks(files) {
-  let panel=document.getElementById("downloads");
-  if (!panel) {panel=document.createElement("section"); panel.id="downloads"; document.body.append(panel);}
-  panel.replaceChildren();
-  const title=document.createElement("strong"); title.textContent="Download Fit Files"; panel.append(title);
-  for (const [name,blob] of files) {
-    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name;
-    a.textContent=name.split(".").pop().toUpperCase(); panel.append(a);
-  }
-  const close=document.createElement("button"); close.textContent="Close";
-  close.onclick=()=>{panel.querySelectorAll("a").forEach(a=>URL.revokeObjectURL(a.href));panel.remove();};
-  panel.append(close);
-}
-async function saveLocalFit(original,values) {
-  const s={...original,web_values:values};
-  const r=await pythonCall("preview",{session:s,values});
-  const stem=(s.filename||"scan").replace(/\.[^.]+$/,"");
-  const stamp=new Date().toISOString().replace(/[:.]/g,"-");
-  const name=stem+"_"+stamp, path=name+".zfit";
-  const fits=readLocal("zscan-fits",[]).filter(f=>f.path!==path);
-  localWrite("zscan-fits",[{path,session:s},...fits].slice(0,5));
-  if (el("plot")) showPlot(s,r);
-  const csv=["z_m,transmission,fit,residual",...s.z.map((z,i)=>[z,s.t[i],r.fit[i],s.t[i]-r.fit[i]].join(","))].join("\n");
-  const files=[[path,new Blob([JSON.stringify(s,null,2)],{type:"application/json"})],
-    [name+".csv",new Blob([csv],{type:"text/csv"})]];
-  const canvas=el("plot");
-  if (canvas) {
-    const image=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
-    if(image) files.push([name+".png",image]);
-  }
-  downloadLinks(files);
-  return {path};
+async function api(path, body) {
+  const r=await fetch("/api/"+path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const data=await r.json(); if(!r.ok) throw Error(data.error||"Request failed"); return data;
 }
 async function refresh() { state=await api("state"); }
 function bind(id,fn) { el(id).onclick=()=>Promise.resolve().then(fn).catch(e=>message(e.message)); }
@@ -118,17 +44,22 @@ function presetForm() {
   return `<section class="panel stack" style="max-width:560px"><h2>Laser Presets</h2>
   <label>Saved Preset<select id="presetList"><option value="">New Preset</option>${Object.keys(presets()).map(n=>`<option>${esc(n)}</option>`).join("")}</select></label>
   <label>Preset Name<input id="presetName"></label>
-  ${["Wavelength (nm)","Peak Intensity (W/cm²)","Rayleigh Range (m)","Effective Length (cm)"].map((n,i)=>`<label>${n}<input id="laser${i}" value="${["532","1e8","0.001","0.01"][i]}"></label>`).join("")}
+  <label><span><input id="presetCW" type="checkbox"> Continuous Wave (CW)</span></label>
+  ${["Average Power (mW)","Pulse Duration","Repetition Rate (Hz)","Beam Waist (µm)","Wavelength (nm)","Peak Intensity (W/cm²)","Rayleigh Range (m)","Effective Length (cm)"].map((n,i)=>`<label>${n}<input id="laser${i}" value="${["","","","25","532","1e8","0.001","0.01"][i]}"></label>`).join("")}
+  <label>Pulse Unit<select id="presetUnit"><option>fs</option><option selected>ps</option><option>ns</option></select></label>
   ${btn("savePreset","Save Preset",true)}</section>`;
 }
 function bindPresets() {
   el("presetList").onchange=()=>{const n=el("presetList").value; el("presetName").value=n;
-    if(n) presets()[n].forEach((v,i)=>el("laser"+i).value=v);};
-  bind("savePreset",async()=>{const n=el("presetName").value.trim(), v=[0,1,2,3].map(i=>el("laser"+i).value);
-    if(!n||v.some(x=>!Number.isFinite(+x)||+x<=0)) throw Error("Enter a name and positive values.");
+    if(n) {let v=presets()[n];if(v.length===4)v=[false,"","","","25",...v,"ps"];
+      el("presetCW").checked=!!v[0];v.slice(1,9).forEach((x,i)=>el("laser"+i).value=x);el("presetUnit").value=v[9]||"ps";}};
+  bind("savePreset",async()=>{const n=el("presetName").value.trim(), cw=el("presetCW").checked,
+    v=[0,1,2,3,4,5,6,7].map(i=>el("laser"+i).value), unit=el("presetUnit").value;
+    const required=[v[0],v[3],v[4],v[5],v[6],v[7],...(cw?[]:[v[1],v[2]])];
+    if(!n||required.some(x=>!x||!Number.isFinite(+x)||+x<=0)) throw Error("Enter Positive Laser Values. Pulse Duration And Repetition Rate Can Be Blank For CW.");
     if(presets()[n]&&!confirm("Replace this preset?")) return;
     state.profiles[profile] ||= {}; state.profiles[profile].presets ||= {};
-    state.profiles[profile].presets[n]=v; await api("profiles",state.profiles); choose("presets"); message("Preset Saved.");});
+    state.profiles[profile].presets[n]=[cw,...v,unit]; await api("profiles",state.profiles); choose("presets"); message("Preset Saved.");});
 }
 async function recent() {
   await refresh();
@@ -155,7 +86,16 @@ function start(k) {
   <label>Custom Center<input id="custom" value="0"></label>
   <div class="fields">${["First Row","Last Row","Every Nth Row"].map((n,i)=>`<label>${n}<input id="row${i}" type="number" value="${[0,0,1][i]}"></label>`).join("")}</div>
   <label><span><input type="checkbox" id="norm" checked> Normalize Transmission</span></label>
+  <h3>Laser Parameters</h3>
+  <label><span><input type="checkbox" id="cw"> Continuous Wave (CW)</span></label>
+  <div class="fields"><label>Average Power (mW)<input id="power"></label>
+  <label>Pulse Duration<input id="duration"></label>
+  <label>Pulse Unit<select id="pulseUnit"><option>fs</option><option selected>ps</option><option>ns</option></select></label>
+  <label>Repetition Rate (Hz)<input id="repRate"></label>
+  <label>Beam Waist (µm)<input id="waist" value="25"></label>
+  <label>Wavelength (nm)<input id="laserWave" value="532"></label></div>
   <label>Laser Preset<select id="laser"><option value="">Select Preset</option>${Object.keys(presets()).map(n=>`<option>${esc(n)}</option>`).join("")}</select></label>
+  ${btn("calculateLaser","Calculate Laser Parameters")}
   <h3>Model Parameters</h3>
   ${labels.map((n,i)=>`<div class="param"><label>${esc(n)}<input id="v${i}" value="${defaults[i]}"></label>
    ${k==="Open aperture"?`<label>Fit<input id="f${i}" type="checkbox" ${[1,5].includes(i)?"checked":""}></label>`:""}</div>`).join("")}
@@ -164,27 +104,45 @@ function start(k) {
   <section class="panel stack"><h2>Fit Results</h2><canvas id="plot" width="800" height="520"></canvas>
   <p id="metrics" class="muted">Load A Scan To Begin.</p>${btn("save","Save Fit Session",true)}</section></div>`);
   el("save").disabled=true; bind("back",()=>choose("analysis"));
-  let scanInfo;
-  function suggestRange() {
-    if (!scanInfo || !el("zc") || k!=="Open aperture") return;
-    const range=scanInfo.ranges[+el("zc").value];
-    const factor={mm:1e-3,"µm":1e-6,cm:1e-2,m:1}[el("unit").value];
-    if (range>0) el("v5").value=(range*factor*.1).toPrecision(5);
-  }
-  el("unit").onchange=suggestRange;
+  function setPulseEnabled() {const enabled=!el("cw").checked;
+    ["duration","pulseUnit","repRate"].forEach(id=>el(id).disabled=!enabled);}
+  el("cw").onchange=setPulseEnabled;
   el("upload").onchange=async()=>{try {const f=el("upload").files[0]; if(!f)return;
     const bytes=new Uint8Array(await f.arrayBuffer()); let s="";
     for(let i=0;i<bytes.length;i+=8192) s+=String.fromCharCode(...bytes.subarray(i,i+8192));
-    const u={filename:f.name,data:btoa(s)}; const info=await api("scan",{...u,inspect:true}); upload=u; scanInfo=info;
+    const u={filename:f.name,data:btoa(s)}; const info=await api("scan",{...u,inspect:true}); upload=u;
     const options=info.columns.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join("");
     el("columns").innerHTML=`<label>Position Column<select id="zc">${options}</select></label><label>Transmission Column<select id="tc">${options}</select></label>`;
     el("tc").selectedIndex=Math.min(1,info.columns.length-1); el("row1").value=info.rows-1;
-    el("zc").onchange=suggestRange; suggestRange();
     session=null; el("save").disabled=true;
   }catch(e){message(e.message);}};
-  el("laser").onchange=()=>{const p=presets()[el("laser").value]; if(!p)return;
-    const map=k==="Open aperture"?[[6,1],[5,2],[7,3]]:[[1,0],[2,1],[0,2],[3,3]];
+  el("laser").onchange=()=>{let p=presets()[el("laser").value];if(!p)return;
+    if(p.length===4)p=[false,"","","","25",...p,"ps"];
+    el("cw").checked=!!p[0];setPulseEnabled();
+    ["power","duration","repRate","waist"].forEach((id,i)=>el(id).value=p[i+1]||"");
+    el("laserWave").value=p[5]||"532";
+    el("pulseUnit").value=p[9]||"ps";
+    const map=k==="Open aperture"?[[6,6],[5,7],[7,8]]:[[0,7],[1,5],[2,6],[3,8]];
     map.forEach(([i,j])=>el("v"+i).value=p[j]);};
+  bind("calculateLaser",()=>{
+    const power=+el("power").value,waist=+el("waist").value;
+    if(!(power>0&&waist>0))throw Error("Enter Positive Average Power And Beam Waist.");
+    let peak=power*1e-3;
+    if(!el("cw").checked) {
+      const duration=+el("duration").value,rep=+el("repRate").value;
+      const factor={fs:1e-15,ps:1e-12,ns:1e-9}[el("pulseUnit").value];
+      if(!(duration>0&&rep>0))throw Error("Enter Positive Pulse Duration And Repetition Rate.");
+      peak=.94*(power*1e-3/rep)/(duration*factor);
+    }
+    const intensity=2*peak/(Math.PI*(waist*1e-4)**2);
+    const wave=+el("laserWave").value;
+    if(!(wave>0))throw Error("Enter A Positive Wavelength.");
+    const zr=Math.PI*(waist*1e-6)**2/(wave*1e-9);
+    el("v"+(kind==="Open aperture"?6:2)).value=intensity.toPrecision(6);
+    el("v"+(kind==="Open aperture"?5:0)).value=zr.toPrecision(6);
+    if(kind==="Closed aperture")el("v1").value=wave;
+    message("Peak Intensity And Rayleigh Range Updated.");
+  });
   bind("fit",async()=>{
     if(!upload) throw Error("Open A Data File First.");
     const values=labels.map((_,i)=>+el("v"+i).value);
@@ -234,3 +192,4 @@ async function saveCurrent() {
 }
 el("switch").onclick=()=>{profile="";localStorage.removeItem("zscan-profile");login();};
 refresh().then(()=>profile?home():login()).catch(e=>message(e.message));
+
