@@ -50,9 +50,11 @@ function presetForm() {
   ${btn("savePreset","Save Preset",true)}</section>`;
 }
 function bindPresets() {
+  const togglePresetPulse=()=>["laser1","laser2"].forEach(id=>el(id).disabled=el("presetCW").checked);
+  el("presetCW").onchange=togglePresetPulse;
   el("presetList").onchange=()=>{const n=el("presetList").value; el("presetName").value=n;
     if(n) {let v=presets()[n];if(v.length===4)v=[false,"","","","25",...v,"ps"];
-      el("presetCW").checked=!!v[0];v.slice(1,9).forEach((x,i)=>el("laser"+i).value=x);el("presetUnit").value=v[9]||"ps";}};
+      el("presetCW").checked=!!v[0];v.slice(1,9).forEach((x,i)=>el("laser"+i).value=x);el("presetUnit").value=v[9]||"ps";togglePresetPulse();}};
   bind("savePreset",async()=>{const n=el("presetName").value.trim(), cw=el("presetCW").checked,
     v=[0,1,2,3,4,5,6,7].map(i=>el("laser"+i).value), unit=el("presetUnit").value;
     const required=[v[0],v[3],v[4],v[5],v[6],v[7],...(cw?[]:[v[1],v[2]])];
