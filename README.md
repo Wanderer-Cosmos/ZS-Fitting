@@ -28,7 +28,7 @@ Open `http://127.0.0.1:8765` in a browser. This version stores profiles and fit 
 
 ## GitHub Pages
 
-The `docs` directory contains the static browser build. Configure the repository's GitHub Pages source to deploy from the `main` branch and `/docs`. The browser build runs the fitting engine through Pyodide and Web Workers. Its first load needs an internet connection to load the browser scientific runtime. Profiles and saved fit sessions are stored in that browser's local storage; use **Open Session File** to load a `.zfit` file from disk.
+The repository root contains the static browser build. Configure GitHub Pages to deploy from the `main` branch and `/(root)`. The browser build runs the fitting engine through Pyodide and Web Workers. Its first load needs an internet connection to load the browser scientific runtime. Profiles and saved fit sessions are stored in that browser's local storage; use **Open Session File** to load a `.zfit` file from disk.
 
 ## Fit and Laser Notes
 
@@ -41,7 +41,7 @@ The `docs` directory contains the static browser build. Configure the repository
 
 - `zscan_desktop.py` — PyQt6 desktop interface
 - `zscan_web.py` and `zscan_web/` — local Python web application
-- `docs/` — static GitHub Pages application
+- `index.html`, `app.js`, `worker.js`, `engine.py` — static GitHub Pages application
 - `zscan_models.py` — shared Z-scan models
 - `Data Fitting/` — saved fit sessions and exports
 
