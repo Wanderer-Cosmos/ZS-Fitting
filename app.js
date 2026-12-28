@@ -184,7 +184,7 @@ function start(k) {
       if(selected===undefined)selected=(choices.find(([,i])=>![...el("yRows").querySelectorAll(".ycol")].some(c=>+c.value===i))||choices[0])[1];
       const row=document.createElement("div");row.className="yrow";
       row.innerHTML=`<select class="ycol">${choices.map(([n,i])=>`<option value="${i}" ${i===selected?"selected":""}>${esc(n)}</option>`).join("")}</select><label class="checkline"><input class="showY" type="checkbox" checked> Plot</label><label class="checkline"><input class="fitY" type="radio" name="fitY" ${fit||!el("yRows").querySelector(".fitY")?"checked":""}> Fit</label><button type="button" class="removeY">×</button>`;
-      row.querySelector(".removeY").onclick=()=>row.remove();el("yRows").append(row);};
+      row.querySelector(".removeY").onclick=()=>{const wasFit=row.querySelector(".fitY").checked;row.remove();if(wasFit){const next=el("yRows").querySelector(".fitY");if(next)next.checked=true;}};el("yRows").append(row);};
     el("yRows").replaceChildren();addYRow(info.columns.length>1?1:0,true);el("addY").disabled=false;el("addY").onclick=()=>addYRow();
     el("zc").onchange=suggestRange; suggestRange();
     session=null; el("save").disabled=true;
