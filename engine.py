@@ -59,6 +59,21 @@ def fit_scan(body):
     normalized = bool(body.get("normalized",True))
     if normalized: t = normalise_transmission(t)
     if not np.all(np.isfinite(t)) or np.any(t<=0): raise ValueError("Invalid transmission.")
+    extras=[]
+    raw_x=pd.to_numeric(selected.iloc[:,int(body["zcol"])],errors="coerce").to_numpy()
+    for column in body.get("ycols",[]):
+        column=int(column)
+        if column==int(body["tcol"]): continue
+        raw_y=pd.to_numeric(selected.iloc[:,column],errors="coerce").to_numpy()
+        valid_extra=np.isfinite(raw_x)&np.isfinite(raw_y)
+        ex,ey=raw_x[valid_extra],raw_y[valid_extra]
+        if len(ex)<2: continue
+        order_extra=np.argsort(ex);ex,ey=ex[order_extra],ey[order_extra]
+        if body.get("center","mean")=="mean": ex=ex-np.mean(raw_x[np.isfinite(raw_x)])
+        elif body.get("center")=="custom": ex=ex-float(body.get("custom",0))
+        ex=ex*{"mm":1e-3,"µm":1e-6,"cm":1e-2,"m":1}[body["unit"]]
+        if normalized: ey=normalise_transmission(ey)
+        extras.append({"name":str(df.columns[column]),"z":ex.tolist(),"t":ey.tolist()})
     kind = body["kind"]
     values = list(map(float,body["values"]))
     if kind == "Closed aperture":
@@ -84,7 +99,7 @@ def fit_scan(body):
                            [values[i] for i in free], bounds=(low,high), x_scale="jac", max_nfev=150)
     values = unpack(result.x)
     session = {"format":1,"kind":kind,"z":z.tolist(),"t":t.tolist(),"normalized":normalized,
-               "web_values":values,"web_labels":labels,"filename":name}
+               "web_values":values,"web_labels":labels,"filename":name,"extra_series":extras}
     return {"session":session, **evaluate(session,values)}
 
 def web_session(session):
@@ -103,3 +118,4 @@ def web_session(session):
         for name,value in zip(session["parameter_names"],session["fitted_values"]):
             if name in labels: values[labels.index(name)] = value
     return dict(session, web_values=values, web_labels=labels)
+
