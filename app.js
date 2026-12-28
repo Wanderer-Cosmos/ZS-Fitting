@@ -2,7 +2,8 @@ const app = document.querySelector("#app"), notice = document.querySelector("#no
 const OA = ["α₀ (cm⁻¹)","β (cm/W)","αₛ (cm⁻¹)","Iₛ (W/cm²)","γ (cm³/W²)","Rayleigh Range (m)","Peak Intensity (W/cm²)","Length (cm)"];
 const CA = ["Rayleigh Range (m)","Wavelength (nm)","Peak Intensity (W/cm²)","Effective Length (cm)"];
 let state, profile = localStorage.getItem("zscan-profile") || "", kind = "Open aperture";
-let upload, session, openedPath, timer;
+let upload, session, openedPath, timer, lastResult;
+const chart={zoom:1,panX:0,panY:0,grid:true,inspector:true,pan:false,residual:false,drag:null,data:null};
 const esc = s => String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const el = id => document.getElementById(id);
 function message(s) { notice.textContent=s; clearTimeout(timer); timer=setTimeout(()=>notice.textContent="",5000); }
@@ -103,9 +104,23 @@ function start(k) {
    ${k==="Open aperture"?`<label>Fit<input id="f${i}" type="checkbox" ${[1,5].includes(i)?"checked":""}></label>`:""}</div>`).join("")}
   ${k==="Open aperture"?'<label><span><input id="focus" type="checkbox" checked> Fit Focus Position</span></label>':'<label><span><input id="zrfit" type="checkbox"> Fit Rayleigh Range</span></label><label>Initial Phase (rad)<input id="phase" value="0.1"></label>'}
   ${btn("fit","Run Fit",true)}</section>
-  <section class="panel stack"><h2>Fit Results</h2><canvas id="plot" width="800" height="520"></canvas>
+  <section class="panel stack"><h2>Fit Results</h2><div class="chartbar">
+  <button id="zoomIn" title="Zoom In">+</button><button id="zoomOut" title="Zoom Out">−</button>
+  <button id="pan" title="Pan Chart">Pan</button><button id="resetChart" title="Reset Zoom">Reset</button>
+  <label class="checkline"><input id="gridChart" type="checkbox" checked> Grid</label>
+  <label class="checkline"><input id="inspectChart" type="checkbox" checked> Inspect Points</label>
+  <label class="checkline"><input id="residualChart" type="checkbox"> Residuals</label></div>
+  <canvas id="plot" width="800" height="520"></canvas>
   <p id="metrics" class="muted">Load A Scan To Begin.</p>${btn("save","Save Fit Session",true)}</section></div>`);
   el("save").disabled=true; bind("back",()=>choose("analysis"));
+  bind("zoomIn",()=>{chart.zoom=Math.min(12,chart.zoom*1.25);showPlot(session,lastResult);});
+  bind("zoomOut",()=>{chart.zoom=Math.max(1,chart.zoom/1.25);showPlot(session,lastResult);});
+  bind("resetChart",()=>{chart.zoom=1;chart.panX=0;chart.panY=0;showPlot(session,lastResult);});
+  bind("pan",()=>{chart.pan=!chart.pan;el("pan").classList.toggle("active",chart.pan);});
+  el("gridChart").onchange=()=>{chart.grid=el("gridChart").checked;if(session)showPlot(session,lastResult);};
+  el("inspectChart").onchange=()=>chart.inspector=el("inspectChart").checked;
+  el("residualChart").onchange=()=>{chart.residual=el("residualChart").checked;if(session)showPlot(session,lastResult);};
+  chart.zoom=1;chart.panX=0;chart.panY=0;chart.residual=false;chart.pan=false;
   function setPulseEnabled() {const enabled=!el("cw").checked;
     ["duration","pulseUnit","repRate"].forEach(id=>el(id).disabled=!enabled);}
   el("cw").onchange=setPulseEnabled;
@@ -155,23 +170,73 @@ function start(k) {
       start:+el("row0").value,end:+el("row1").value,step:+el("row2").value,
       fit_focus:k==="Open aperture"?el("focus").checked:false,fit_zr:k==="Closed aperture"?el("zrfit").checked:false,
       phase:k==="Closed aperture"?+el("phase").value:0});
-      session=r.session; showPlot(session,r); el("save").disabled=false;
+      session=r.session; lastResult=r; showPlot(session,r); el("save").disabled=false;
     } finally {el("fit").disabled=false;}
   });
   bind("save",saveCurrent);
 }
 function showPlot(s,r) {
   const c=el("plot"), ctx=c.getContext("2d"), w=c.width,h=c.height;
+  lastResult=r; chart.data={session:s,result:r};
   ctx.clearRect(0,0,w,h); ctx.fillStyle="#171b31"; ctx.fillRect(0,0,w,h);
   const z=s.z,t=s.t,f=r.fit, xmin=Math.min(...z),xmax=Math.max(...z);
-  const lo=Math.min(...t,...f), hi=Math.max(...t,...f), pad=55;
-  const X=x=>pad+(x-xmin)/(xmax-xmin||1)*(w-2*pad);
-  const Y=y=>h-pad-(y-lo)/(hi-lo||1)*(h-2*pad);
-  ctx.strokeStyle="#424766"; ctx.strokeRect(pad,pad,w-2*pad,h-2*pad);
+  const lo=Math.min(...t,...f), hi=Math.max(...t,...f), pad=58;
+  const residual=t.map((v,i)=>v-f[i]);
+  const plotBottom=chart.residual?h*.67:h-pad;
+  const midY=chart.residual?h*.77:plotBottom;
+  const xmid=(xmin+xmax)/2+chart.panX*(xmax-xmin);
+  const half=(xmax-xmin)/(2*chart.zoom);
+  const xlo=xmid-half,xhi=xmid+half;
+  const range=(hi-lo)/chart.zoom;
+  const ymid=(lo+hi)/2+chart.panY*(hi-lo);
+  const ylo=ymid-range/2,yhi=ymid+range/2;
+  const X=x=>pad+(x-xlo)/(xhi-xlo||1)*(w-2*pad);
+  const Y=y=>plotBottom-(y-ylo)/(yhi-ylo||1)*(plotBottom-pad);
+  ctx.strokeStyle="#424766"; ctx.strokeRect(pad,pad,w-2*pad,plotBottom-pad);
+  if(chart.grid) {
+    ctx.font="12px system-ui";ctx.fillStyle="#969bb8";ctx.lineWidth=1;
+    for(let i=0;i<=5;i++) {
+      const yy=pad+i*(plotBottom-pad)/5, value=yhi-i*(yhi-ylo)/5;
+      ctx.strokeStyle="#343a58";ctx.beginPath();ctx.moveTo(pad,yy);ctx.lineTo(w-pad,yy);ctx.stroke();
+      ctx.fillText(value.toPrecision(3),5,yy+4);
+      const xx=pad+i*(w-2*pad)/5, xv=xlo+i*(xhi-xlo)/5;
+      ctx.beginPath();ctx.moveTo(xx,pad);ctx.lineTo(xx,plotBottom);ctx.stroke();
+      ctx.fillText(xv.toPrecision(3),xx-20,plotBottom+18);
+    }
+  }
   ctx.strokeStyle="#a18bcf"; ctx.lineWidth=3; ctx.beginPath();
-  z.forEach((x,i)=>i?ctx.lineTo(X(x),Y(f[i])):ctx.moveTo(X(x),Y(f[i]))); ctx.stroke();
-  ctx.fillStyle="#829bc5"; z.forEach((x,i)=>{ctx.beginPath();ctx.arc(X(x),Y(t[i]),4,0,Math.PI*2);ctx.fill();});
-  ctx.fillStyle="#c3c4dc";ctx.font="16px system-ui";ctx.fillText("Transmission",pad,30);ctx.fillText("z (m)",w/2,h-12);
+  z.forEach((x,i)=>{if(x<xlo||x>xhi)return;i?ctx.lineTo(X(x),Y(f[i])):ctx.moveTo(X(x),Y(f[i]));});ctx.stroke();
+  ctx.fillStyle="#829bc5";z.forEach((x,i)=>{if(x<xlo||x>xhi)return;ctx.beginPath();ctx.arc(X(x),Y(t[i]),4,0,Math.PI*2);ctx.fill();});
+  ctx.fillStyle="#c3c4dc";ctx.font="16px system-ui";ctx.fillText("Transmission",pad,30);ctx.fillText("z (m)",w/2,plotBottom+34);
+  if(chart.residual) {
+    const extent=Math.max(...residual.map(Math.abs),1e-12)*1.15;
+    const ry=y=>midY+(h-pad-midY)/2-y/extent*(h-pad-midY)/2;
+    ctx.strokeStyle="#424766";ctx.strokeRect(pad,midY,w-2*pad,h-pad-midY);
+    ctx.strokeStyle="#9380b5";ctx.beginPath();ctx.moveTo(pad,ry(0));ctx.lineTo(w-pad,ry(0));ctx.stroke();
+    ctx.fillStyle="#829bc5";z.forEach((x,i)=>{if(x<xlo||x>xhi)return;ctx.beginPath();ctx.arc(X(x),ry(residual[i]),3,0,Math.PI*2);ctx.fill();});
+    ctx.fillStyle="#c3c4dc";ctx.fillText("Residual",pad,midY+17);
+  }
+  if(!c.dataset.chartBound) {
+    c.dataset.chartBound="1";
+    c.onwheel=e=>{e.preventDefault();chart.zoom=Math.max(1,Math.min(12,chart.zoom*(e.deltaY<0?1.12:.89)));showPlot(chart.data.session,chart.data.result);};
+    c.ondblclick=()=>{chart.zoom=1;chart.panX=0;chart.panY=0;showPlot(chart.data.session,chart.data.result);};
+    c.onpointerdown=e=>{if(!chart.pan)return;chart.drag=[e.clientX,e.clientY,chart.panX,chart.panY];c.setPointerCapture(e.pointerId);};
+    c.onpointerup=()=>chart.drag=null;
+    c.onpointermove=e=>{
+      if(chart.drag&&chart.pan) {
+        const [sx,sy,px,py]=chart.drag, box=c.getBoundingClientRect();
+        chart.panX=px-(e.clientX-sx)/box.width*2/chart.zoom;
+        chart.panY=py+(e.clientY-sy)/box.height*2/chart.zoom;
+        showPlot(chart.data.session,chart.data.result);return;
+      }
+      if(!chart.inspector||!chart.data)return;
+      const box=c.getBoundingClientRect(), mx=(e.clientX-box.left)*w/box.width;
+      const plotX=xlo+(mx-pad)/(w-2*pad)*(xhi-xlo);
+      let i=0;for(let j=1;j<z.length;j++)if(Math.abs(z[j]-plotX)<Math.abs(z[i]-plotX))i=j;
+      const pointTip=`Point ${i+1} · z ${z[i].toPrecision(5)} m · T ${t[i].toPrecision(5)} · Fit ${f[i].toPrecision(5)}`;
+      c.title=pointTip;
+    };
+  }
   el("metrics").textContent=`R² ${r.r2==null?"—":r.r2.toFixed(5)} · RMSE ${r.rmse.toPrecision(4)}`;
 }
 async function showSession(result) {
@@ -180,8 +245,20 @@ async function showSession(result) {
   <div class="workspace"><section class="panel stack"><h2>Parameters</h2>
   ${session.web_labels.map((n,i)=>`<label>${esc(n)}<input id="edit${i}" value="${esc(session.web_values[i])}"></label>`).join("")}
   ${btn("preview","Update Preview",true)}${btn("save","Save As New Fit")}</section>
-  <section class="panel stack"><canvas id="plot" width="800" height="520"></canvas><p id="metrics"></p></section></div>`);
+  <section class="panel stack"><div class="chartbar"><button id="zoomIn">+</button><button id="zoomOut">−</button>
+  <button id="pan">Pan</button><button id="resetChart">Reset</button>
+  <label class="checkline"><input id="gridChart" type="checkbox" checked> Grid</label>
+  <label class="checkline"><input id="inspectChart" type="checkbox" checked> Inspect Points</label>
+  <label class="checkline"><input id="residualChart" type="checkbox"> Residuals</label></div>
+  <canvas id="plot" width="800" height="520"></canvas><p id="metrics"></p></section></div>`);
   bind("back",recent); showPlot(session,result);
+  bind("zoomIn",()=>{chart.zoom=Math.min(12,chart.zoom*1.25);showPlot(session,lastResult);});
+  bind("zoomOut",()=>{chart.zoom=Math.max(1,chart.zoom/1.25);showPlot(session,lastResult);});
+  bind("resetChart",()=>{chart.zoom=1;chart.panX=0;chart.panY=0;showPlot(session,lastResult);});
+  bind("pan",()=>{chart.pan=!chart.pan;el("pan").classList.toggle("active",chart.pan);});
+  el("gridChart").onchange=()=>{chart.grid=el("gridChart").checked;showPlot(session,lastResult);};
+  el("inspectChart").onchange=()=>chart.inspector=el("inspectChart").checked;
+  el("residualChart").onchange=()=>{chart.residual=el("residualChart").checked;showPlot(session,lastResult);};
   bind("preview",async()=>{const values=session.web_labels.map((_,i)=>+el("edit"+i).value);
     const r=await api("preview",{session,values}); session.web_values=values; showPlot(session,r);});
   bind("save",async()=>{const values=session.web_labels.map((_,i)=>+el("edit"+i).value);
